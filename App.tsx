@@ -5,7 +5,7 @@ import { type AppState, type FormKind, type Person, type ProductionForm, type Te
 import { supabase } from './lib/supabase';
 import { type SyncStatus, useAppData } from './lib/useAppData';
 import { deleteTemplateFile, fetchTemplateBytes, storeTemplateFile, templateFileUrl } from './lib/templateFiles';
-import { applySubmissions, deleteFormData, ensureFormLink, fetchFormState, formKindLabel, formUrl, isSubmissionFile, submissionFileUrl } from './lib/forms';
+import { applySubmissions, deleteFormData, ensureFormLink, fetchFormState, formKindLabel, formUrl, isSubmissionFile, reopenForm, submissionFileUrl } from './lib/forms';
 import { extractCrewMembersFromFile, normalizePhone } from './services/documentExtraction';
 import { buildMessage, whatsappUrl } from './services/whatsapp';
 import { buildPersonPdf } from './services/personPdf';
@@ -176,6 +176,15 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
       toast(`Link di ${person.name} copiato.`);
     } catch {
       toast(`Link di ${person.name}: ${url}`);
+    }
+  };
+
+  const reopenPersonForm = async (person: Person) => {
+    try {
+      await reopenForm(person.productionId, person.id);
+      toast(`Modulo di ${person.name} riaperto: può correggerlo dallo stesso link.`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Non riesco a riaprire il modulo.', 'error');
     }
   };
 
@@ -530,7 +539,8 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
 
       {dialog?.kind === 'person' && (
         <PersonModal initial={dialog.person} onClose={() => setDialog(null)} onSave={draft => savePerson(draft, dialog.person)}
-          onCopyLink={dialog.person && formsEnabled ? () => copyFormLink(dialog.person!) : undefined} />
+          onCopyLink={dialog.person && formsEnabled ? () => copyFormLink(dialog.person!) : undefined}
+          onReopenForm={dialog.person?.deliveredAt && formsEnabled ? () => reopenPersonForm(dialog.person!) : undefined} />
       )}
       {dialog?.kind === 'production' && <ProductionModal onClose={() => setDialog(null)} onSave={createProduction} />}
       {dialog?.kind === 'settings' && (

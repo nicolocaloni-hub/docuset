@@ -78,6 +78,8 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
       data['Consenso trattamento dati'] = new Date().toISOString();
 
       const { error: submitError } = await supabase.rpc('submit_form', { p_token: token, p_data: data });
+      // Già inviato (altra scheda, o invio riuscito ma risposta persa): non è un errore per chi compila.
+      if (submitError?.message.includes('already_submitted')) { setState('already'); return; }
       if (submitError) throw new Error(submitError.message.includes('invalid_token') ? 'Il link è scaduto. Chiedi alla produzione un link nuovo.' : 'Invio non riuscito. Riprova.');
       setState('done');
       window.scrollTo({ top: 0 });
@@ -138,10 +140,9 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
     return shell(<>
       <h1 className="font-display text-3xl">Modulo già inviato</h1>
       <p className="mt-3 text-ink-soft">
-        Hai inviato il modulo il {new Date(info.submitted_at!).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' })}.
-        Se devi correggere qualcosa puoi compilarlo di nuovo: sostituisce l'invio precedente.
+        Il modulo è arrivato all'ufficio di produzione{info.submitted_at && ` il ${new Date(info.submitted_at).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' })}`}.
+        Se devi correggere qualcosa, chiedi alla produzione di riaprirlo: il link resta lo stesso.
       </p>
-      <Button className="mt-6" variant="secondary" onClick={() => setState('form')}>Compila di nuovo</Button>
     </>);
   }
 

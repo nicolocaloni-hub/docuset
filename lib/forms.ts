@@ -139,6 +139,17 @@ export const ensureFormLink = async (userId: string, production: Production, per
   return data.token as string;
 };
 
+/** Riapre un modulo già inviato: la persona può correggere dallo stesso link. */
+export const reopenForm = async (productionId: string, personId: string) => {
+  const { data, error } = await requireClient()
+    .from('form_links')
+    .update({ submitted_at: null })
+    .eq('production_id', productionId)
+    .eq('person_id', personId)
+    .select('token');
+  if (error || !data.length) throw new Error('Non riesco a riaprire il modulo. Riprova.');
+};
+
 export interface FormSubmission {
   person_id: string;
   production_id: string;

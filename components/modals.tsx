@@ -64,8 +64,10 @@ export const PersonModal: React.FC<{
   onSave: (draft: PersonDraft) => void;
   /** Copia il link personale al modulo (solo online, persona già salvata). */
   onCopyLink?: () => void;
+  /** Riapre il modulo già inviato, per farlo correggere (solo online). */
+  onReopenForm?: () => void;
   onClose: () => void;
-}> = ({ initial, onSave, onCopyLink, onClose }) => {
+}> = ({ initial, onSave, onCopyLink, onReopenForm, onClose }) => {
   const [draft, setDraft] = useState<PersonDraft>({
     name: initial?.name ?? '', role: initial?.role ?? '', department: initial?.department ?? '',
     whatsapp: initial?.whatsapp ?? '', email: initial?.email ?? '', notes: initial?.notes ?? '',
@@ -90,6 +92,9 @@ export const PersonModal: React.FC<{
               {FORM_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
             </select>
           </Field>
+          {onReopenForm && (
+            <Button variant="secondary" className="mt-2 mr-2" onClick={onReopenForm} icon={<RefreshCw className="h-4 w-4" />}>Riapri il modulo</Button>
+          )}
           {onCopyLink && (
             <Button variant="secondary" className="mt-2" onClick={onCopyLink} icon={<Link2 className="h-4 w-4" />}>Copia il link del modulo</Button>
           )}
