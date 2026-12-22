@@ -3,6 +3,7 @@ import { Compass, Download, ImagePlus, Link2, LogOut, RefreshCw, Trash2, Upload,
 import type { AppState, FormAppearance, FormKind, Person, Production, Template } from '../types';
 import { FORM_KINDS, guessFormKind, safeHexColor, safeHttpsUrl } from '../lib/forms';
 import { DEFAULT_INVITE_TEMPLATE, DEFAULT_SOLICIT_TEMPLATE, TEMPLATE_VARIABLES, missingVariables } from '../services/whatsapp';
+import { downloadBackup } from '../lib/download';
 import { normalizeState } from '../lib/useAppData';
 import { Button, Field, IconButton, Input, Modal, inputClass } from './ui';
 
@@ -150,16 +151,6 @@ export const SettingsModal: React.FC<{
   const solicitMissing = missingVariables(solicit);
   const canSave = title.trim() && !inviteMissing.length && !solicitMissing.length ;
 
-  const exportBackup = () => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `docuset-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const importBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -208,7 +199,7 @@ export const SettingsModal: React.FC<{
           <h3 className="font-display text-xl font-bold">Backup</h3>
           <p className="mt-1 text-sm text-ink-soft">Scarica una copia di tutte le produzioni o ripristinane una.</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={exportBackup} icon={<Download className="h-4 w-4" />}>Esporta backup</Button>
+            <Button variant="secondary" onClick={() => downloadBackup(data)} icon={<Download className="h-4 w-4" />}>Esporta backup</Button>
             <Button variant="secondary" onClick={() => restoreRef.current?.click()} icon={<Upload className="h-4 w-4" />}>Ripristina</Button>
             <input ref={restoreRef} type="file" accept="application/json,.json" hidden onChange={importBackup} />
           </div>

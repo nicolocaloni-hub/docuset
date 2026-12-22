@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import { CheckCircle2, ClipboardList, FileText, Inbox, LayoutGrid, Plus, RefreshCw, Settings, Users } from 'lucide-react';
 import { type AppState, type FormKind, type Person, type ProductionForm, type Template, TemplateType } from './types';
 import { supabase } from './lib/supabase';
+import { downloadBackup, downloadBlob } from './lib/download';
 import { type SyncStatus, useAppData } from './lib/useAppData';
 import { deleteTemplateFile, fetchTemplateBytes, storeTemplateFile, templateFileUrl } from './lib/templateFiles';
 import { applySubmissions, deleteFormData, ensureFormLink, fetchFormState, formKindLabel, formUrl, isSubmissionFile, reopenForm, submissionFileUrl } from './lib/forms';
@@ -15,7 +16,6 @@ import Login from './components/Login';
 import SequenceBar, { type SendQueue } from './components/SequenceBar';
 import Tour, { TOUR_DONE_KEY } from './components/Tour';
 import InstallPrompt from './components/InstallPrompt';
-import PublicForm from './views/PublicForm';
 import Dashboard from './views/Dashboard';
 import PeopleList from './views/PeopleList';
 import Forms from './views/Forms';
@@ -53,7 +53,7 @@ type Dialog =
 
 const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ userId, email }) => {
   const toast = useToast();
-  const { data, setData, status, error, reload } = useAppData(userId);
+  const { data, setData, status, error, reload, keepMine } = useAppData(userId);
   const [tab, setTab] = useState<Tab>('DASHBOARD');
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     try { return localStorage.getItem(ACTIVE_PRODUCTION_KEY); } catch { return null; }
@@ -333,12 +333,7 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
         else if (/firma|signature/i.test(key)) resolved[key] = await submissionFileUrl(value as string);
       }
       const bytes = await buildPersonPdf(template, await fetchTemplateBytes(template.fileUrl), { nome: person.name, ...resolved });
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${person.name}_${template.name}.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(new Blob([bytes as BlobPart], { type: 'application/pdf' }), `${person.name}_${template.name}.pdf`);
       setDialog(null);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Errore nella generazione del PDF.', 'error');
@@ -470,8 +465,10 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
 
       {status === 'conflict' && (
         <div className="flex flex-wrap items-center gap-3 bg-cue px-4 py-3 text-sm text-card lg:px-10">
-          <span className="flex-1">I dati sono stati modificati da un altro dispositivo. Ricarica per vedere la versione aggiornata: le ultime modifiche fatte qui andranno perse.</span>
-          <Button variant="secondary" onClick={reload}>Ricarica</Button>
+          <span className="flex-1">Lo stesso dato è stato cambiato qui e su un altro dispositivo. Scegli quale versione tenere: l’altra viene sostituita.</span>
+          <Button variant="secondary" onClick={() => downloadBackup(data)}>Scarica copia di qui</Button>
+          <Button variant="secondary" onClick={reload}>Usa quella online</Button>
+          <Button variant="secondary" onClick={keepMine}>Tieni quella di qui</Button>
         </div>
       )}
 
@@ -590,15 +587,7 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
 };
 
 /** Con Supabase configurato serve l'accesso; senza, l'app lavora in locale come prima. */
-// Link personale del modulo: /m/<token di 24 caratteri>, aperto senza login.
-const formToken = window.location.pathname.match(/^\/m\/([A-Za-z0-9_-]{24})\/?$/)?.[1];
-
 const App: React.FC = () => {
-  if (formToken) return <PublicForm token={formToken} />;
-  return <AuthenticatedApp />;
-};
-
-const AuthenticatedApp: React.FC = () => {
   const [session, setSession] = useState<Session | null | undefined>(supabase ? undefined : null);
 
   useEffect(() => {

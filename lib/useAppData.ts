@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppState } from '../types';
+import { Autosave, type Saved } from './autosave';
+import { mergeStates, stable } from './mergeState';
 import { supabase } from './supabase';
 import { isLocalTemplateFile, storeTemplateFile } from './templateFiles';
 
@@ -26,12 +28,19 @@ export const normalizeState = (raw: unknown): AppState | null => {
   };
 };
 
-const readLocal = (): AppState | null => {
+const DAMAGED = 'I dati salvati in questo browser non sono leggibili. Ne ho conservato una copia e riparto da vuoto: se hai un backup, ripristinalo dalle Impostazioni.';
+
+/** `damaged` quando c'era qualcosa ma non si legge: la copia resta da parte, il prossimo salvataggio non la cancella. */
+const readLocal = (): { state: AppState | null; damaged: boolean } => {
+  let raw: string | null = null;
   try {
-    return normalizeState(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'));
-  } catch {
-    return null;
-  }
+    raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { state: null, damaged: false };
+    const state = normalizeState(JSON.parse(raw));
+    if (state) return { state, damaged: false };
+  } catch { /* gestito sotto */ }
+  try { if (raw) localStorage.setItem(`${STORAGE_KEY}_damaged`, raw); } catch { /* spazio finito */ }
+  return { state: null, damaged: Boolean(raw) };
 };
 
 /** Carica i PDF salvati nel browser nello storage privato prima del primo salvataggio online. */
@@ -46,101 +55,130 @@ const uploadLocalTemplates = async (state: AppState, userId: string): Promise<Ap
 
 /**
  * Stato dell'app con salvataggio automatico.
- * - Senza Supabase (o senza utente): localStorage, come prima.
+ * - Senza Supabase (o senza utente): localStorage.
  * - Con Supabase: una riga `app_state` per utente; al primo accesso importa i dati
- *   già presenti nel browser. Un salvataggio parte solo se nessun altro dispositivo
- *   ha scritto nel frattempo, altrimenti lo stato diventa `conflict`.
+ *   già presenti nel browser. Le modifiche fatte su due dispositivi si uniscono; solo se
+ *   toccano lo stesso dato lo stato diventa `conflict` e sceglie l'utente.
  */
 export const useAppData = (userId: string | null) => {
   const remote = Boolean(supabase && userId);
   const [data, setDataState] = useState<AppState | null>(null);
   const [status, setStatus] = useState<SyncStatus>('loading');
   const [error, setError] = useState<string | null>(null);
-  const versionRef = useRef<string | null>(null);
-  const dirtyRef = useRef(false);
+  const latest = useRef<AppState | null>(null);
+  const saver = useRef<Autosave<AppState> | null>(null);
+
+  const show = useCallback((state: AppState) => { latest.current = state; setDataState(state); }, []);
 
   const load = useCallback(async () => {
     setStatus('loading');
     setError(null);
-    dirtyRef.current = false;
+    saver.current?.stop();
+    saver.current = null;
     if (!remote || !supabase || !userId) {
-      setDataState(readLocal() ?? emptyState());
+      const local = readLocal();
+      show(local.state ?? emptyState());
       setStatus('local');
+      if (local.damaged) setError(DAMAGED);
       return;
     }
-    const { data: row, error: loadError } = await supabase
-      .from('app_state').select('data, updated_at').eq('owner_id', userId).maybeSingle();
-    if (loadError) {
-      setError(`Impossibile caricare i dati: ${loadError.message}`);
+    const client = supabase;
+    const read = async () => {
+      const { data: row, error: readError } = await client
+        .from('app_state').select('data, updated_at').eq('owner_id', userId).maybeSingle();
+      if (readError) throw new Error(readError.message);
+      if (!row) return null;
+      const state = normalizeState(row.data);
+      // Mai ripartire da vuoto qui: il primo salvataggio cancellerebbe i dati online.
+      if (!state) throw new Error('i dati online hanno un formato che non riconosco. Non li ho modificati: contatta l’assistenza SmartSet.');
+      return { data: state, version: row.updated_at as string };
+    };
+    const start = (initial: Saved<AppState>) => {
+      saver.current?.stop();
+      saver.current = new Autosave<AppState>(initial, {
+        write: async (state, version) => {
+          const { data: saved, error: saveError } = await client
+            .from('app_state').update({ data: state }).eq('owner_id', userId).eq('updated_at', version).select('updated_at');
+          if (saveError) throw new Error(`Salvataggio non riuscito: ${saveError.message}. Riprovo da solo.`);
+          return (saved?.[0]?.updated_at as string | undefined) ?? null;
+        },
+        read: async () => {
+          const row = await read();
+          if (!row) throw new Error('Salvataggio non riuscito: i dati online non ci sono più.');
+          return row;
+        },
+        merge: mergeStates,
+        onMerged: show,
+        onStatus: (next, message) => { setStatus(next); setError(message); },
+      });
+      show(initial.data);
+      setStatus('saved');
+    };
+    try {
+      const row = await read();
+      if (row) { start(row); return; }
+    } catch (e) {
+      setError(`Impossibile caricare i dati: ${e instanceof Error ? e.message : String(e)}`);
       setStatus('error');
       return;
     }
-    if (row) {
-      versionRef.current = row.updated_at;
-      setDataState(normalizeState(row.data) ?? emptyState());
-      setStatus('saved');
-      return;
-    }
     try {
-      const initial = await uploadLocalTemplates(readLocal() ?? emptyState(), userId);
-      const { data: inserted, error: insertError } = await supabase
+      const local = readLocal();
+      const initial = await uploadLocalTemplates(local.state ?? emptyState(), userId);
+      const { data: inserted, error: insertError } = await client
         .from('app_state').insert({ owner_id: userId, data: initial }).select('updated_at').single();
       if (insertError) throw insertError;
-      versionRef.current = inserted.updated_at;
-      setDataState(initial);
-      setStatus('saved');
+      start({ data: initial, version: inserted.updated_at });
+      if (local.damaged) setError(DAMAGED);
     } catch (e) {
       setError(`Prima sincronizzazione non riuscita: ${e instanceof Error ? e.message : String(e)}`);
       setStatus('error');
     }
-  }, [remote, userId]);
+  }, [remote, userId, show]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); return () => saver.current?.stop(); }, [load]);
 
   const setData = useCallback((update: AppState | ((prev: AppState) => AppState)) => {
-    dirtyRef.current = true;
-    setDataState(prev => (prev ? (typeof update === 'function' ? update(prev) : update) : prev));
-  }, []);
-
-  useEffect(() => {
-    if (!data || !dirtyRef.current) return;
-    if (!remote) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-        dirtyRef.current = false;
-        setError(null);
-      } catch {
-        setError('Spazio del browser esaurito: le ultime modifiche non sono salvate. Esporta un backup e rimuovi i template più pesanti.');
-      }
-      return;
+    if (!latest.current) return;
+    const next = typeof update === 'function' ? update(latest.current) : update;
+    show(next);
+    if (saver.current) { saver.current.change(next); return; }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      setError(null);
+    } catch {
+      setError('Spazio del browser esaurito: le ultime modifiche non sono salvate. Esporta un backup e rimuovi i template più pesanti.');
     }
-    setStatus('saving');
-    const timer = setTimeout(async () => {
-      if (!supabase || !userId) return;
-      const { data: saved, error: saveError } = await supabase
-        .from('app_state').update({ data })
-        .eq('owner_id', userId).eq('updated_at', versionRef.current)
-        .select('updated_at');
-      if (saveError) {
-        setError(`Salvataggio non riuscito: ${saveError.message}`);
-        setStatus('error');
-      } else if (!saved?.length) {
-        setStatus('conflict');
-      } else {
-        versionRef.current = saved[0].updated_at;
-        dirtyRef.current = false;
-        setError(null);
-        setStatus('saved');
-      }
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [data, remote, userId]);
+  }, [show]);
+
+  /** Tornando sulla scheda: prende le novità degli altri dispositivi prima che diventino un conflitto. */
+  const pull = useCallback(async () => {
+    const current = saver.current;
+    if (!supabase || !userId || !current || current.pending) return;
+    const { data: row } = await supabase.from('app_state').select('data, updated_at').eq('owner_id', userId).maybeSingle();
+    const state = normalizeState(row?.data);
+    if (!row || !state || current !== saver.current || current.pending || stable(state) === stable(current.latest)) return;
+    current.adopt({ data: state, version: row.updated_at });
+    show(state);
+  }, [userId, show]);
 
   useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => { if (dirtyRef.current && remote) e.preventDefault(); };
+    if (!remote) return;
+    const warn = (e: BeforeUnloadEvent) => { if (saver.current?.pending) e.preventDefault(); };
+    const online = () => void saver.current?.flush();
+    // Chiudendo o cambiando app sul telefono non si aspettano gli 800 ms.
+    const visibility = () => { if (document.visibilityState === 'hidden') online(); else void pull(); };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [remote]);
+    window.addEventListener('online', online);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      window.removeEventListener('online', online);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [remote, pull]);
 
-  return { data, setData, status, error, reload: load, remote };
+  const keepMine = useCallback(() => saver.current?.keepMine(), []);
+
+  return { data, setData, status, error, reload: load, keepMine, remote };
 };

@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileText, FileUp, RefreshCw } from 'lucide-react';
 import type { FormAppearance, FormField } from '../types';
 import { supabase } from '../lib/supabase';
 import { FILE_PREFIX, SUBMISSION_BUCKET, formThemeStyle, safeHexColor, safeHttpsUrl } from '../lib/forms';
+import { compact, fieldError } from '../lib/checks';
 import { compressImage } from '../lib/image';
 import SignaturePad, { type SignaturePadHandle } from '../components/SignaturePad';
 import { Button, Field, inputClass } from '../components/ui';
@@ -23,24 +24,38 @@ interface FormInfo {
 /** Modulo compilato da cast e troupe dal link personale, senza account. */
 const PublicForm: React.FC<{ token: string }> = ({ token }) => {
   const [info, setInfo] = useState<FormInfo | null>(null);
-  const [state, setState] = useState<'loading' | 'invalid' | 'form' | 'already' | 'sending' | 'done'>('loading');
+  const [state, setState] = useState<'loading' | 'invalid' | 'offline' | 'form' | 'already' | 'sending' | 'done'>('loading');
   const [values, setValues] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, File>>({});
   const [signed, setSigned] = useState<Record<string, boolean>>({});
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Un invio fallito a metà non deve ricaricare le foto già arrivate.
+  const uploaded = useRef(new Map<File, string>());
+  const draftKey = `docuset_form_${token}`;
   const signatures = useRef<Record<string, SignaturePadHandle | null>>({});
 
-  useEffect(() => {
+  const open = useCallback(() => {
     if (!supabase) { setState('invalid'); return; }
+    setState('loading');
     supabase.rpc('get_form', { p_token: token }).then(({ data, error: rpcError }) => {
       const row = Array.isArray(data) ? data[0] as FormInfo | undefined : undefined;
-      if (rpcError || !row) { setState('invalid'); return; }
+      if (rpcError) { setState('offline'); return; }
+      if (!row) { setState('invalid'); return; }
       setInfo(row);
-      setValues(Object.fromEntries(row.fields.filter(f => f.id === 'nome').map(f => [f.id, row.person_name])));
+      let draft: Record<string, string> = {};
+      try { draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}'); } catch { /* bozza illeggibile */ }
+      setValues({ ...Object.fromEntries(row.fields.filter(f => f.id === 'nome').map(f => [f.id, row.person_name])), ...draft });
       setState(row.submitted_at ? 'already' : 'form');
     });
-  }, [token]);
+  }, [token, draftKey]);
+  useEffect(open, [open]);
+
+  // Scattando una foto il telefono può ricaricare la pagina: il testo resta in questa scheda finché non si invia.
+  useEffect(() => {
+    if (state !== 'form') return;
+    try { sessionStorage.setItem(draftKey, JSON.stringify(values)); } catch { /* solo comodità */ }
+  }, [values, state, draftKey]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +66,8 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
       f.type === 'file' ? !files[f.id] : f.type === 'signature' ? !signed[f.id] : !values[f.id]?.trim()
     ));
     if (missing.length) { setError(`Manca: ${missing.map(f => f.label).join(', ')}.`); return; }
+    const wrong = info.fields.map(f => fieldError(f.id, values[f.id] ?? '')).find(Boolean);
+    if (wrong) { setError(wrong); return; }
     if (!consent) { setError('Serve il consenso al trattamento dei dati per inviare il modulo.'); return; }
 
     setState('sending');
@@ -58,12 +75,15 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
       const data: Record<string, string> = {};
       for (const field of info.fields) {
         if (field.type === 'file' && files[field.id]) {
+          const done = uploaded.current.get(files[field.id]);
+          if (done) { data[field.label] = done; continue; }
           const { blob, type, ext } = await compressImage(files[field.id]);
           if (blob.size > MAX_UPLOAD) throw new Error(`“${field.label}” supera i 10 MB anche dopo la compressione: prova con una foto o un PDF più leggero.`);
           const path = `${token}/${field.id}-${crypto.randomUUID()}.${ext}`;
           const { error: uploadError } = await supabase.storage.from(SUBMISSION_BUCKET).upload(path, blob, { contentType: type });
           if (uploadError) throw new Error(`Caricamento di “${field.label}” non riuscito.`);
           data[field.label] = FILE_PREFIX + path;
+          uploaded.current.set(files[field.id], FILE_PREFIX + path);
         } else if (field.type === 'signature' && signed[field.id]) {
           const blob = await signatures.current[field.id]?.toBlob();
           if (!blob) throw new Error('Non riesco a salvare la firma. Riprova.');
@@ -72,7 +92,7 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
           if (uploadError) throw new Error('Caricamento della firma non riuscito.');
           data[field.label] = FILE_PREFIX + path;
         } else if (values[field.id]?.trim()) {
-          data[field.label] = values[field.id].trim();
+          data[field.label] = field.id === 'cf' && compact(values[field.id]).length === 16 || field.id === 'iban' ? compact(values[field.id]) : values[field.id].trim();
         }
       }
       data['Consenso trattamento dati'] = new Date().toISOString();
@@ -81,6 +101,7 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
       // Già inviato (altra scheda, o invio riuscito ma risposta persa): non è un errore per chi compila.
       if (submitError?.message.includes('already_submitted')) { setState('already'); return; }
       if (submitError) throw new Error(submitError.message.includes('invalid_token') ? 'Il link è scaduto. Chiedi alla produzione un link nuovo.' : 'Invio non riuscito. Riprova.');
+      try { sessionStorage.removeItem(draftKey); } catch { /* già assente */ }
       setState('done');
       window.scrollTo({ top: 0 });
     } catch (err) {
@@ -122,6 +143,13 @@ const PublicForm: React.FC<{ token: string }> = ({ token }) => {
 
   if (state === 'loading') {
     return shell(<p className="flex items-center gap-2 text-ink-soft"><RefreshCw className="h-4 w-4 animate-spin" /> Apertura del modulo…</p>);
+  }
+  if (state === 'offline') {
+    return shell(<>
+      <h1 className="font-display text-3xl">Connessione assente</h1>
+      <p className="mt-3 text-ink-soft">Non riesco ad aprire il modulo. Il link va bene: controlla la rete e riprova.</p>
+      <Button className="mt-5" onClick={open}>Riprova</Button>
+    </>);
   }
   if (state === 'invalid' || !info) {
     return shell(<>
