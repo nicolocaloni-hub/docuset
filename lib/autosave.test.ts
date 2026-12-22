@@ -66,3 +66,32 @@ test('senza rete la modifica resta in attesa e riparte', async () => {
   assert.equal(cloud.data.people.length, 1);
   saver.stop();
 });
+
+test('«Tieni quella di qui» sostituisce solo il dato conteso', async () => {
+  const start = state(person('a', { notes: '' }), person('b'), person('c'));
+  const { cloud, log, saver } = setup(start);
+  // Altrove: nota e telefono di a, ruolo di b, c eliminata, d aggiunta.
+  cloud.data = state(person('a', { notes: 'là', whatsapp: '333' }), person('b', { role: 'DOP' }), person('d')); cloud.version = 'v9';
+  // Qui: altra nota di a, b eliminata, c modificata.
+  saver.change(state(person('a', { notes: 'qui' }), person('c', { role: 'Grip' })));
+  await saver.flush();
+  assert.equal(log.at(-1), 'conflict');
+  saver.keepMine();
+  await saver.flush();
+  assert.equal(log.at(-1), 'saved');
+  assert.deepEqual(cloud.data.people.map(p => [p.id, p.role, p.notes, p.whatsapp]).sort(),
+    [['a', 'Crew', 'qui', '333'], ['c', 'Grip', undefined, ''], ['d', 'Crew', undefined, '']]);
+  assert.deepEqual(saver.latest, cloud.data);
+  saver.stop();
+});
+
+test('tenere una persona modificata qui tiene anche la sua produzione, eliminata altrove', async () => {
+  const { cloud, saver } = setup(state(person('a')));
+  cloud.data = { productions: [], people: [], templates: [] }; cloud.version = 'v9';
+  saver.change(state(person('a', { role: 'Grip' })));
+  await saver.flush();
+  saver.keepMine();
+  await saver.flush();
+  assert.deepEqual([cloud.data.productions.map(p => p.id), cloud.data.people.map(p => p.role)], [['p'], ['Grip']]);
+  saver.stop();
+});

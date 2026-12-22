@@ -5,7 +5,8 @@ interface Options<T> {
   /** Scrive solo se la versione online è ancora `version`; `null` se nel frattempo è cambiata. */
   write: (data: T, version: string) => Promise<string | null>;
   read: () => Promise<Saved<T>>;
-  merge: (base: T, mine: T, theirs: T) => T | null;
+  /** `null` se è cambiato lo stesso dato; con `preferMine` vince quello di qui. */
+  merge: (base: T, mine: T, theirs: T, preferMine?: boolean) => T | null;
   onStatus: (status: SaveStatus, error: string | null) => void;
   /** Dati arrivati da un altro dispositivo e uniti a quelli locali. */
   onMerged: (data: T) => void;
@@ -46,13 +47,16 @@ export class Autosave<T> {
     this.version = remote.version;
   }
 
-  /** L'utente ha scelto di tenere le sue modifiche al posto di quelle online. */
+  /** L'utente ha scelto la sua versione del dato conteso: le altre modifiche online restano. */
   keepMine() {
     if (!this.conflict) return;
-    this.base = this.conflict.data;
-    this.version = this.conflict.version;
+    const { data, version } = this.conflict;
+    const merged = this.options.merge(this.base, this.latest, data, true) ?? this.latest;
+    this.base = data;
+    this.version = version;
     this.conflict = null;
-    this.change(this.latest, 0);
+    this.options.onMerged(merged);
+    this.change(merged, 0);
   }
 
   stop() { clearTimeout(this.timer); this.stopped = true; }
