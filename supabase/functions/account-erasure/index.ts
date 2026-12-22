@@ -33,6 +33,7 @@ Deno.serve(async (req) => {
     const templates = paths(body.files?.templates).filter((p) => p.startsWith(`${userId}/`));
     await removeAll('templates', templates);
     await removeAll('submissions', paths(body.files?.submissions));
+    await removeAll('branding', paths(body.files?.branding).filter((p) => p.startsWith(`${userId}/`)));
     const { error } = await admin.auth.admin.deleteUser(userId);
     if (error) throw new Error(`auth: ${error.message}`);
   } catch (e) {
