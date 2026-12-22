@@ -55,8 +55,8 @@ const InstallPrompt: React.FC<{ hidden: boolean }> = ({ hidden }) => {
 
   const ios = isIos();
   return (
-    <div className="fixed inset-x-0 bottom-16 z-40 px-3 lg:bottom-4 lg:left-auto lg:right-4 lg:w-96" role="region" aria-label="Installa DocuSet">
-      <div className="animate-enter flex gap-3 rounded-[4px] border border-line bg-card p-4 shadow-[0_8px_28px_rgba(42,37,29,0.2)]">
+    <div className="mt-8 max-w-md" role="region" aria-label="Installa DocuSet">
+      <div className="animate-enter flex gap-3 rounded-[4px] border border-line bg-card p-4">
         <img src="/icons/icon-192.png" alt="" className="h-11 w-11 shrink-0 rounded-[10px]" />
         <div className="min-w-0 flex-1">
           <p className="font-medium">Metti DocuSet sulla schermata Home</p>

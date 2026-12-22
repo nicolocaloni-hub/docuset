@@ -500,6 +500,8 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
           <Templates templates={data.templates} uploading={busy.template} onUpload={() => templateInput.current?.click()}
             onOpen={openTemplate} onDelete={template => setDialog({ kind: 'delete-template', template })} />
         )}
+        {/* Nel flusso della pagina: come riquadro fisso copriva i pulsanti in fondo. Sempre montato, per non perdere l'evento di installazione. */}
+        <InstallPrompt hidden={tab !== 'DASHBOARD'} />
       </main>
 
       {/* Navigazione telefono */}
@@ -518,7 +520,6 @@ const Workspace: React.FC<{ userId: string | null; email: string | null }> = ({ 
       </nav>
 
       {tourOpen && <Tour onClose={() => setTourOpen(false)} />}
-      <InstallPrompt hidden={tourOpen || Boolean(queue) || dialog !== null} />
 
       {queue && (
         <SequenceBar queue={queue}
